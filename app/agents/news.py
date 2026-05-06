@@ -2,11 +2,13 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from typing import List
 from urllib.parse import quote
-
-import httpx
-
 from app.schemas.models import NewsItem
 from app.utils.logging import get_logger
+
+import httpx
+import time
+import random
+
 
 log = get_logger("NewsAgent")
 
@@ -33,10 +35,32 @@ class NewsAgent:
 
         log.info(f"fetch_news ticker={t} url={url}")
 
-        with httpx.Client(timeout=self.timeout_s, follow_redirects=True) as client:
-            r = client.get(url)
-            r.raise_for_status()
-            data = r.json()
+        data = None
+        max_attempts = 4
+
+        with httpx.Client(timeout=30.0, follow_redirects=True) as client:
+            for attempt in range(1, max_attempts + 1):
+                try:
+
+                    r = client.get(url)
+
+                    if r.status_code == 429:
+                        sleep_s = (2 ** (attempt - 1)) + random.uniform(0, 0.5)
+                        log.info(f"gdelt_rate_limited attempt={attempt}/{max_attempts} sleep_s={sleep_s:.2f}")
+                        time.sleep(sleep_s)
+                        continue
+
+                    r.raise_for_status()
+                    data = r.json()
+                    break
+                except httpx.ReadTimeout:
+                    sleep_s = (2 ** (attempt - 1)) + random.uniform(0, 0.5)
+                    log.info(f"gdelt_timeout attempt={attempt}/{max_attempts} sleep_s={sleep_s:.2f}")
+                    time.sleep(sleep_s)
+
+        if data is None:
+            log.info("gdelt_unavailable returning_empty_news")
+            return []
 
         articles = data.get("articles", []) or []
         news: List[NewsItem] = []
