@@ -1,8 +1,9 @@
 from __future__ import annotations
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
 from typing import List
 from urllib.parse import quote
 from app.schemas.models import NewsItem
+from app.utils.config import settings
 from app.utils.logging import get_logger
 
 import httpx
@@ -21,7 +22,7 @@ class NewsAgent:
     def __init__(self, timeout_s: float = 10.0):
         self.timeout_s = timeout_s
 
-    def fetch_news(self, ticker: str, limit: int = 10) -> List[NewsItem]:
+    def fetch_from_gdelt(self, ticker: str, limit: int = 10) -> List[NewsItem]:
         t = ticker.upper().strip()
         query = quote(f"{t} stock")
         url = (
@@ -92,6 +93,70 @@ class NewsAgent:
                 continue
 
         return news
+    
+    def fetch_from_finnhub(self, ticker: str, limit: int = 10) -> List[NewsItem]:
+        t = ticker.upper().strip()
+
+        log.info(f"fetch_from_finnhub ticker={t}")
+
+        if not settings.finnhub_api_key:
+            log.info("missing_finnhub_api_key")
+            return []
+
+        today = datetime.now(timezone.utc).date()
+        week_ago = today - timedelta(days=7)
+
+        url = (
+            f"https://finnhub.io/api/v1/company-news"
+            f"?symbol={t}"
+            f"&from={week_ago}"
+            f"&to={today}"
+            f"&token={settings.finnhub_api_key}"
+        )
+
+        with httpx.Client(timeout=30.0, follow_redirects=True) as client:
+            r = client.get(url)
+            r.raise_for_status()
+
+            data = r.json()
+
+        news: List[NewsItem] = []
+
+        for article in data[:limit]:
+            try:
+                news.append(
+                    NewsItem(
+                        title=article.get("headline", "").strip(),
+                        source=article.get("source", "Finnhub"),
+                        published_at=datetime.fromtimestamp(
+                            article.get("datetime", 0),
+                            tz=timezone.utc,
+                        ),
+                        url=article.get("url"),
+                        summary=article.get("summary"),
+                    )
+                )
+            except Exception:
+                continue
+
+        return news
+    
+    def fetch_news(self, ticker: str, limit: int = 10) -> List[NewsItem]:
+        try:
+            news = self.fetch_from_gdelt(ticker, limit)
+            if news:
+                return news
+            log.info("gdelt_returned_empty trying_finnhub")
+            # raise RuntimeError("forcing_finnhub_for_testing")
+        except Exception as e:
+            log.info(f"gdelt_failed error={e} trying_finnhub")
+
+        try:
+            return self.fetch_from_finnhub(ticker, limit)
+        except Exception as e:
+            log.info(f"finnhub_failed error={e}")
+
+        return []
 
     def _parse_gdelt_datetime(self, s: str | None) -> datetime | None:
         if not s:
