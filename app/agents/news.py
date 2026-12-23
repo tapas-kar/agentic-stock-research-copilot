@@ -71,11 +71,16 @@ class NewsAgent:
             source = (a.get("sourceCountry") or a.get("sourceCollection") or "GDELT").strip()
             url = a.get("url")
 
-            # GDELT dates often look like "20251225123000"
+            # GDELT dates look like "20251225T123000Z" (UTC)
             raw_dt = a.get("seendate") or a.get("datetime") or a.get("sourceDate")
-            published_at = self._parse_gdelt_datetime(raw_dt) or datetime.now(timezone.utc)
+            published_at = self._parse_gdelt_datetime(raw_dt)
 
             if not title or not url:
+                continue
+
+            # Never guess a timestamp: a wrong time is worse than a missing article.
+            if published_at is None:
+                log.info(f"gdelt_bad_date skipping_article raw_dt={raw_dt!r}")
                 continue
 
             try:
@@ -111,11 +116,12 @@ class NewsAgent:
             f"?symbol={t}"
             f"&from={week_ago}"
             f"&to={today}"
-            f"&token={settings.finnhub_api_key}"
         )
 
+        headers = {"X-Finnhub-Token": settings.finnhub_api_key}
+
         with httpx.Client(timeout=30.0, follow_redirects=True) as client:
-            r = client.get(url)
+            r = client.get(url, headers=headers)
             r.raise_for_status()
 
             data = r.json()
@@ -162,10 +168,7 @@ class NewsAgent:
         if not s:
             return None
         try:
-            # Expected format: YYYYMMDDHHMMSS
-            if len(s) >= 14 and s[:14].isdigit():
-                dt = datetime.strptime(s[:14], "%Y%m%d%H%M%S")
-                return dt.replace(tzinfo=timezone.utc)
-        except Exception:
+            dt = datetime.strptime(s, "%Y%m%dT%H%M%SZ")
+        except ValueError:
             return None
-        return None
+        return dt.replace(tzinfo=timezone.utc)
